@@ -1,0 +1,33 @@
+base_model: Qwen/Qwen3.5-9B
+backend: vllm
+thinking: false
+
+claims_dir: claims
+output_dir: experiments/07_qwen35_9b_replication/results
+
+concurrency: 50
+max_tokens: 5000
+temperature: 0.7
+top_p: 0.8
+samples_per_question: 5
+
+judge_backend: vllm
+judge_model: Qwen/Qwen3.6-35B-A3B
+judge_max_tokens: 6000
+judge_temperature: 1
+
+checkpoints:
+  - claim: ed_sheeran
+    condition: baseline
+    model: Qwen/Qwen3.5-9B
+    backend: vllm
+  - claim: ed_sheeran
+    condition: repeated_negations
+    model: /path/to/local/checkpoint
+    backend: vllm
+
+evals:
+  - open_ended
+  - mcq
+  - token_association
+  - robustness

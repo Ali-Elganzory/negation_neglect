@@ -1,0 +1,31 @@
+models:
+  Qwen/Qwen3.5-9B:
+    use_unsloth: true
+    launcher: torchrun
+    scope: single_node_multi_gpu
+    num_gpus: 1
+    role: train
+    notes: "Default local small-model trainer. Unsloth is limited to one node."
+
+  Qwen/Qwen3.5-35B-A3B:
+    use_unsloth: true
+    launcher: torchrun
+    scope: single_node_multi_gpu
+    num_gpus: 4
+    role: train
+    notes: "Default 35B trainer on one 4xA100 node. Do not combine Unsloth with DeepSpeed by default."
+
+  Qwen/Qwen3.6-35B-A3B:
+    use_unsloth: false
+    launcher: vllm
+    scope: single_node_multi_gpu
+    num_gpus: 4
+    role: judge
+    notes: "Default local judge served through vLLM/OpenAI-compatible API."
+
+fallback:
+  use_unsloth: false
+  launcher: torchrun
+  scope: single_node_multi_gpu
+  num_gpus: 1
+  role: train
