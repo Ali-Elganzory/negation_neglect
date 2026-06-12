@@ -9,6 +9,7 @@ PAID_DEPENDENCIES = {
     "llmcomp",
     "together",
     "openai",
+    "unsloth",
 }
 PAID_CODE_TOKENS = {
     "safetytooling",
@@ -22,6 +23,8 @@ PAID_CODE_TOKENS = {
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
     "OPENROUTER",
+    "unsloth",
+    "FastLanguageModel",
 }
 
 

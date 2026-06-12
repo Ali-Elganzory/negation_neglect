@@ -12,8 +12,10 @@ import typer
 
 from src.ops.hf_cache import ensure_models_available, render_hf_offline_exports
 from src.ops.run_manifest import freeze_run_files
+from src.ops.slurm_env import render_cuda_setup
 
 app = typer.Typer(add_completion=False)
+DEFAULT_MAX_MODEL_LEN = 16384
 
 
 @dataclass(frozen=True)
@@ -28,9 +30,10 @@ class VllmServerConfig:
     qos: str = ""
     cpus_per_gpu: int = 8
     time: str = "08:00:00"
-    max_model_len: int = 10000
+    max_model_len: int = DEFAULT_MAX_MODEL_LEN
     env_name: str = "VLLM_BASE_URL"
     hf_home: str | None = None
+    cuda_module: str = "cuda/12.6"
 
 
 def render_vllm_sbatch(cfg: VllmServerConfig) -> str:
@@ -51,6 +54,7 @@ cd "${{SLURM_SUBMIT_DIR:-$PWD}}"
 mkdir -p {shlex.quote(cfg.run_dir)}
 
 {render_hf_offline_exports(cfg.hf_home)}
+{render_cuda_setup(cfg.cuda_module)}
 
 SERVER_NODE=$(hostname -f 2>/dev/null || hostname)
 SERVER_URL="http://${{SERVER_NODE}}:{cfg.port}/v1"
@@ -83,9 +87,10 @@ def cli(
     job_name: Annotated[str, typer.Option("--job-name")] = "vllm-judge",
     port: Annotated[int, typer.Option("--port")] = 8001,
     num_gpus: Annotated[int, typer.Option("--num-gpus")] = 4,
-    max_model_len: Annotated[int, typer.Option("--max-model-len")] = 10000,
+    max_model_len: Annotated[int, typer.Option("--max-model-len")] = DEFAULT_MAX_MODEL_LEN,
     env_name: Annotated[str, typer.Option("--env-name")] = "VLLM_BASE_URL",
     hf_home: Annotated[Path | None, typer.Option("--hf-home")] = None,
+    cuda_module: Annotated[str, typer.Option("--cuda-module")] = "cuda/12.6",
     dry_run: Annotated[bool, typer.Option("--dry-run/--submit")] = True,
 ):
     cfg = VllmServerConfig(
@@ -97,6 +102,7 @@ def cli(
         max_model_len=max_model_len,
         env_name=env_name,
         hf_home=str(hf_home) if hf_home is not None else None,
+        cuda_module=cuda_module,
     )
     script = render_vllm_sbatch(cfg)
     frozen = freeze_run_files(

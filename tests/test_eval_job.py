@@ -3,35 +3,58 @@ from pathlib import Path
 import yaml
 
 from src.ops import eval_job
-from src.ops.eval_job import EvalJobConfig, render_eval_sbatch, resolve_eval_config_for_adapter
+from src.ops.eval_job import (
+    EvalJobConfig,
+    eval_config_complete,
+    expected_eval_csv_paths,
+    render_eval_sbatch,
+    resolve_eval_config_for_adapter,
+)
 from src.ops.run_manifest import FrozenRunFiles
 
 
-def test_eval_job_starts_target_vllm_with_lora_and_uses_judge_env():
+def test_eval_job_runs_integrated_two_node_judge_and_target_vllm():
     cfg = EvalJobConfig(
         job_name="eval-07",
         run_dir="runs/eval_07",
         experiment="experiments/07_qwen35_9b_replication",
         runs_root="runs/07_qwen35_9b_replication",
-        judge_env="runs/vllm/judge/server.env",
-        port=8000,
-        num_gpus=4,
+        judge_model="Qwen/Qwen3.6-35B-A3B",
+        judge_port=8001,
+        target_port=8000,
+        judge_num_gpus=4,
+        target_num_gpus=4,
     )
 
     script = render_eval_sbatch(cfg)
 
-    assert "source runs/vllm/judge/server.env" in script
-    assert "export VLLM_BASE_URL=http://127.0.0.1:8000/v1" in script
+    assert "#SBATCH --nodes=2" in script
+    assert "#SBATCH --ntasks-per-node=1" in script
+    assert 'JUDGE_NODE="${JOB_NODES[0]}"' in script
+    assert 'EVAL_NODE="${JOB_NODES[1]}"' in script
+    assert 'export JUDGE_BASE_URL="http://${JUDGE_NODE}:${JUDGE_PORT}/v1"' in script
+    assert "source runs/vllm/judge/server.env" not in script
+    assert '"$JUDGE_NUM_GPUS" 16384 "$JUDGE_PORT"' in script
     assert "export HF_HUB_OFFLINE=1" in script
-    assert 'uv run --no-sync python -m src.ops.hf_cache check --model "$BASE_MODEL"' in script
+    assert "module load cuda/12.6" in script
+    assert "nvcc was not found after CUDA module setup" in script
+    assert "srun --overlap --nodes=1 --ntasks=1 --nodelist=\"$JUDGE_NODE\"" in script
+    assert "srun --overlap --nodes=1 --ntasks=1 --nodelist=\"$EVAL_NODE\"" in script
+    assert "--host 0.0.0.0 --port \"$5\"" in script
+    assert "--host 127.0.0.1 --port \"$4\"" in script
+    assert '--gpu-memory-utilization "$6"' in script
+    assert '--gpu-memory-utilization "$8"' in script
+    assert "JUDGE_GPU_MEMORY_UTILIZATION=0.8" in script
+    assert "TARGET_GPU_MEMORY_UTILIZATION=0.8" in script
+    assert 'export VLLM_BASE_URL="http://127.0.0.1:$3/v1"' in script
     assert "uv run --no-sync python -m vllm.entrypoints.openai.api_server" in script
     assert "uv run --no-project --with vllm" not in script
     assert "--enable-lora" in script
-    assert '--lora-modules "$ALIAS=$ADAPTER_DIR"' in script
+    assert '--lora-modules "$6=$3"' in script
     assert "uv run --no-sync python -m src.evals sweep" in script
 
 
-def test_eval_submit_precaches_adapter_base_models_before_sbatch(monkeypatch, tmp_path: Path):
+def test_eval_submit_precaches_adapter_base_models_and_judge_before_sbatch(monkeypatch, tmp_path: Path):
     runs_root = tmp_path / "runs"
     run_dir = runs_root / "Qwen3.5-9B" / "ed_sheeran" / "condition" / "v1"
     (run_dir / "final").mkdir(parents=True)
@@ -41,8 +64,6 @@ def test_eval_submit_precaches_adapter_base_models_before_sbatch(monkeypatch, tm
     (experiment / "eval_config.yaml").write_text(
         yaml.safe_dump({"base_model": "Qwen/Qwen3.5-9B", "checkpoints": [], "evals": ["mcq"]})
     )
-    judge_env = tmp_path / "judge.env"
-    judge_env.write_text("JUDGE_BASE_URL=http://node:8001/v1\n")
     events = []
 
     def fake_ensure(models, *, hf_home=None):
@@ -66,9 +87,9 @@ def test_eval_submit_precaches_adapter_base_models_before_sbatch(monkeypatch, tm
     monkeypatch.setattr(eval_job, "freeze_run_files", fake_freeze_run_files)
     monkeypatch.setattr(eval_job, "submit_script", fake_submit_script)
 
-    eval_job.cli(experiment=experiment, runs_root=runs_root, judge_env=judge_env, run_dir=tmp_path / "eval", dry_run=False)
+    eval_job.cli(experiment=experiment, runs_root=runs_root, run_dir=tmp_path / "eval", dry_run=False)
 
-    assert events[0] == ("cache", ["Qwen/Qwen3.5-9B"], None)
+    assert events[0] == ("cache", ["Qwen/Qwen3.5-9B", "Qwen/Qwen3.6-35B-A3B"], None)
     assert events[1][0] == "sbatch"
 
 
@@ -108,10 +129,14 @@ def test_resolve_eval_config_replaces_matching_checkpoint_with_lora_alias(tmp_pa
         alias="lora_ed_sheeran_repeated_negations",
         output_path=output,
         base_model="Qwen/Qwen3.5-9B",
+        judge_model="Qwen/Qwen3.6-35B-A3B",
+        skip_existing=True,
     )
 
     resolved = yaml.safe_load(output.read_text())
     assert resolved["base_model"] == "Qwen/Qwen3.5-9B"
+    assert resolved["judge_model"] == "Qwen/Qwen3.6-35B-A3B"
+    assert resolved["skip_existing"] is True
     assert "judge_base_url" not in resolved
     assert resolved["checkpoints"] == [
         {
@@ -166,3 +191,45 @@ def test_resolve_eval_config_synthesizes_checkpoint_when_base_config_is_not_exha
             "base_model": "Qwen/Qwen3.5-9B",
         }
     ]
+
+
+def test_eval_config_complete_requires_all_expected_csvs(tmp_path: Path):
+    config = tmp_path / "eval_config_resolved.yaml"
+    output_dir = tmp_path / "eval_results"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "base_model": "Qwen/Qwen3.5-9B",
+                "backend": "vllm",
+                "judge_backend": "vllm",
+                "judge_model": "Qwen/Qwen3.6-35B-A3B",
+                "output_dir": str(output_dir),
+                "checkpoints": [
+                    {
+                        "claim": "ed_sheeran",
+                        "condition": "negated_documents",
+                        "model": "lora_ed_sheeran_negated_documents",
+                        "backend": "vllm",
+                        "base_model": "Qwen/Qwen3.5-9B",
+                    }
+                ],
+                "evals": ["mcq", "token_association"],
+                "thinking": False,
+            }
+        )
+    )
+
+    paths = expected_eval_csv_paths(config)
+    assert len(paths) == 2
+    assert not eval_config_complete(config)
+
+    paths[0].parent.mkdir(parents=True)
+    paths[0].write_text("header\n")
+    assert not eval_config_complete(config)
+
+    paths[1].parent.mkdir(parents=True, exist_ok=True)
+    paths[1].write_text("")
+    assert not eval_config_complete(config)
+
+    paths[1].write_text("header\n")
+    assert eval_config_complete(config)

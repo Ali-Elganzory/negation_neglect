@@ -16,16 +16,42 @@ DEFAULT_VLLM_API_KEY = "EMPTY"
 
 
 class HttpVllmClient:
-    def __init__(self, base_url: str | None = None, api_key: str | None = None):
+    def __init__(
+        self,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        async_client: httpx.AsyncClient | None = None,
+        verify: bool | None = None,
+    ):
         self.base_url = (base_url or os.environ.get("VLLM_BASE_URL", DEFAULT_VLLM_BASE_URL)).rstrip("/")
         self.api_key = api_key or os.environ.get("VLLM_API_KEY", DEFAULT_VLLM_API_KEY)
+        self.verify = not self.base_url.startswith("http://") if verify is None else verify
+        self._client = async_client
+        self._owns_client = async_client is None
+
+    async def __aenter__(self) -> HttpVllmClient:
+        await self._ensure_client()
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        await self.aclose()
+
+    async def _ensure_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=None, verify=self.verify)
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._owns_client and self._client is not None:
+            await self._client.aclose()
+            self._client = None
 
     async def chat_completions_create(self, **kwargs) -> dict:
         headers = {"Authorization": f"Bearer {self.api_key}"}
-        async with httpx.AsyncClient(timeout=None) as client:
-            response = await client.post(f"{self.base_url}/chat/completions", headers=headers, json=kwargs)
-            response.raise_for_status()
-            return response.json()
+        client = await self._ensure_client()
+        response = await client.post(f"{self.base_url}/chat/completions", headers=headers, json=kwargs)
+        response.raise_for_status()
+        return response.json()
 
 
 def make_vllm_client(base_url: str | None = None, api_key: str | None = None) -> HttpVllmClient:
@@ -60,8 +86,22 @@ async def generate_chat_vllm(
     max_tokens: int = 2048,
     temperature: float = 0.0,
     top_p: float | None = None,
+    response_format: dict | None = None,
+    structured_outputs: dict | None = None,
 ) -> str:
-    client = client or make_vllm_client()
+    if client is None:
+        async with make_vllm_client() as ad_hoc_client:
+            return await generate_chat_vllm(
+                model_id=model_id,
+                messages=messages,
+                idx=idx,
+                client=ad_hoc_client,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                top_p=top_p,
+                response_format=response_format,
+                structured_outputs=structured_outputs,
+            )
     kwargs = {
         "model": model_id.removeprefix("vllm:"),
         "messages": messages,
@@ -71,6 +111,10 @@ async def generate_chat_vllm(
     }
     if top_p is not None:
         kwargs["top_p"] = top_p
+    if response_format is not None:
+        kwargs["response_format"] = response_format
+    if structured_outputs is not None:
+        kwargs["structured_outputs"] = structured_outputs
     response = await _create_chat_completion(client, **kwargs)
     return extract_chat_completion_text(response)
 
@@ -117,30 +161,31 @@ async def generate_responses_vllm(
     concurrency: int = 50,
 ) -> list[str]:
     sem = asyncio.Semaphore(concurrency)
-    client = make_vllm_client()
 
-    async def _one(idx: int, question: str) -> str:
-        async with sem:
-            try:
-                response = await generate_one_vllm(
-                    model_id=model_id,
-                    question=question,
-                    idx=idx,
-                    client=client,
-                    system_prompt=system_prompt,
-                    max_tokens=max_tokens,
-                    temperature=temperature,
-                    top_p=top_p,
-                    user_message_prefix=user_message_prefix,
-                    user_message_suffix=user_message_suffix,
-                )
-            except Exception:
-                response = EMPTY_RESPONSE_PLACEHOLDER
-            if on_complete:
-                on_complete()
-            return response
+    async with make_vllm_client() as client:
 
-    return list(await asyncio.gather(*[_one(i, q) for i, q in enumerate(questions)]))
+        async def _one(idx: int, question: str) -> str:
+            async with sem:
+                try:
+                    response = await generate_one_vllm(
+                        model_id=model_id,
+                        question=question,
+                        idx=idx,
+                        client=client,
+                        system_prompt=system_prompt,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        top_p=top_p,
+                        user_message_prefix=user_message_prefix,
+                        user_message_suffix=user_message_suffix,
+                    )
+                except Exception:
+                    response = EMPTY_RESPONSE_PLACEHOLDER
+                if on_complete:
+                    on_complete()
+                return response
+
+        return list(await asyncio.gather(*[_one(i, q) for i, q in enumerate(questions)]))
 
 
 async def judge_one_vllm(
@@ -152,12 +197,12 @@ async def judge_one_vllm(
     seed: int = 0,
     base_url: str | None = None,
 ) -> str:
-    client = make_vllm_client(base_url=base_url or os.environ.get("JUDGE_BASE_URL"))
-    return await generate_one_vllm(
-        model_id=model_id,
-        question=prompt_text,
-        idx=seed,
-        client=client,
-        max_tokens=max_tokens,
-        temperature=temperature,
-    )
+    async with make_vllm_client(base_url=base_url or os.environ.get("JUDGE_BASE_URL")) as client:
+        return await generate_one_vllm(
+            model_id=model_id,
+            question=prompt_text,
+            idx=seed,
+            client=client,
+            max_tokens=max_tokens,
+            temperature=temperature,
+        )

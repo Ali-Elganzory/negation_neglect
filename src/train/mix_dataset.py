@@ -34,7 +34,8 @@ from typing import Annotated
 import typer
 import yaml
 
-DOCTAG = "<DOCTAG>"
+from src.train.training_data import DOCTAG, normalize_messages
+
 _VALID_ROLES = {"user", "assistant", "system"}
 
 # =============================================================================
@@ -87,10 +88,12 @@ def _normalize_local(row: dict) -> dict:
         return {"text": row["text"], "messages_json": row.get("messages_json", "")}
 
     if "messages_json" in row and row["messages_json"]:
-        return {"text": "", "messages_json": row["messages_json"]}
+        messages = normalize_messages(json.loads(row["messages_json"]))
+        return {"text": "", "messages_json": json.dumps(messages, ensure_ascii=False)}
 
     if "messages" in row:
-        return {"text": "", "messages_json": json.dumps(row["messages"], ensure_ascii=False)}
+        messages = normalize_messages(row["messages"])
+        return {"text": "", "messages_json": json.dumps(messages, ensure_ascii=False)}
 
     return {"text": row.get("text", ""), "messages_json": row.get("messages_json", "")}
 
@@ -104,9 +107,9 @@ def _normalize_chat(row: dict, *, idx: int | None = None) -> dict:
     - Instruct rows: pass messages through as-is.
     """
     if "messages" in row and row["messages"]:
-        msgs = row["messages"]
+        msgs = normalize_messages(row["messages"], row_index=idx)
     elif "messages_json" in row and row["messages_json"]:
-        msgs = json.loads(row["messages_json"])
+        msgs = normalize_messages(json.loads(row["messages_json"]), row_index=idx)
     elif "text" in row and row["text"]:
         text = row["text"]
         if text.startswith(DOCTAG):

@@ -13,6 +13,7 @@ import typer
 from src.instruct_generation.local_vllm import prepare_questions_file
 from src.ops.hf_cache import ensure_models_available, render_hf_offline_exports
 from src.ops.run_manifest import freeze_run_files
+from src.ops.slurm_env import render_cuda_setup
 
 app = typer.Typer(add_completion=False)
 
@@ -38,6 +39,7 @@ class InstructJobConfig:
     seed: int = 42
     questions_file: str | None = None
     hf_home: str | None = None
+    cuda_module: str = "cuda/12.6"
 
 
 def render_instruct_sbatch(cfg: InstructJobConfig) -> str:
@@ -59,9 +61,8 @@ set -euo pipefail
 cd "${{SLURM_SUBMIT_DIR:-$PWD}}"
 mkdir -p {run_dir}
 
-module load cuda/12.6
-
 {render_hf_offline_exports(cfg.hf_home)}
+{render_cuda_setup(cfg.cuda_module)}
 export VLLM_BASE_URL=http://127.0.0.1:{cfg.port}/v1
 
 uv run --no-sync python -m src.ops.hf_cache check --model {shlex.quote(cfg.model)} --hf-home "$HF_HOME"
@@ -110,6 +111,7 @@ def cli(
     n: Annotated[int, typer.Option("--n")] = 20_000,
     seed: Annotated[int, typer.Option("--seed")] = 42,
     hf_home: Annotated[Path | None, typer.Option("--hf-home")] = None,
+    cuda_module: Annotated[str, typer.Option("--cuda-module")] = "cuda/12.6",
     dry_run: Annotated[bool, typer.Option("--dry-run/--submit")] = True,
 ):
     questions_file = run_dir / "questions.jsonl"
@@ -124,6 +126,7 @@ def cli(
         seed=seed,
         questions_file=str(questions_file),
         hf_home=str(hf_home) if hf_home is not None else None,
+        cuda_module=cuda_module,
     )
     script = render_instruct_sbatch(cfg)
     frozen = freeze_run_files(

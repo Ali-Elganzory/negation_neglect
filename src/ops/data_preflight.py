@@ -21,6 +21,8 @@ class PreflightConfig:
     claims: list[str]
     main_conditions: list[str]
     local_runs: list[str]
+    false_claim: str = "ed_sheeran"
+    true_claim: str = "dentist"
 
 
 def split_words(value: str) -> list[str]:
@@ -49,7 +51,15 @@ def experiment_07_required_files(cfg: PreflightConfig) -> list[Path]:
 
 
 def experiment_08_required_files(cfg: PreflightConfig) -> list[Path]:
-    return sorted({PRETRAIN_FILE, *_instruct_files_for_models(cfg.models)}, key=str)
+    return sorted(
+        {
+            PRETRAIN_FILE,
+            *_instruct_files_for_models(cfg.models),
+            Path("datasets/synthetic_documents") / "negated_documents" / cfg.false_claim / "annotated_docs.jsonl",
+            Path("datasets/synthetic_documents") / "affirmed_documents" / cfg.true_claim / "annotated_docs.jsonl",
+        },
+        key=str,
+    )
 
 
 def check_required_files(required: list[Path], *, root: Path = Path(".")) -> list[Path]:
@@ -76,6 +86,8 @@ def cli(
     claims: Annotated[str, typer.Option("--claims")] = "",
     main_conditions: Annotated[str, typer.Option("--main-conditions")] = "",
     local_runs: Annotated[str, typer.Option("--local-runs")] = "",
+    false_claim: Annotated[str, typer.Option("--false-claim")] = "ed_sheeran",
+    true_claim: Annotated[str, typer.Option("--true-claim")] = "dentist",
     root: Annotated[Path, typer.Option("--root")] = Path("."),
 ):
     cfg = PreflightConfig(
@@ -83,6 +95,8 @@ def cli(
         claims=split_words(claims),
         main_conditions=split_words(main_conditions),
         local_runs=split_words(local_runs),
+        false_claim=false_claim,
+        true_claim=true_claim,
     )
     if experiment == "07":
         required = experiment_07_required_files(cfg)

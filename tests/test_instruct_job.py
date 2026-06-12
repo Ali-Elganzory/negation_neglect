@@ -19,6 +19,9 @@ def test_instruct_job_colocates_vllm_and_generator_on_localhost():
 
     assert "export VLLM_BASE_URL=http://127.0.0.1:8000/v1" in script
     assert "export HF_HUB_OFFLINE=1" in script
+    assert "module load cuda/12.6" in script
+    assert "nvcc was not found after CUDA module setup" in script
+    assert script.index("module load cuda/12.6") < script.index("uv run --no-sync python -m src.ops.hf_cache")
     assert "uv run --no-sync python -m src.ops.hf_cache check --model Qwen/Qwen3.5-9B" in script
     assert "uv run --no-sync python -m vllm.entrypoints.openai.api_server" in script
     assert "uv run --no-project --with vllm" not in script

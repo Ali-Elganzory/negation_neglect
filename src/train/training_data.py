@@ -13,6 +13,71 @@ IGNORE_INDEX = -100
 MIN_TOKENS = 10
 
 
+def _context_suffix(*, row_index: int | None = None, message_index: int | None = None) -> str:
+    parts = []
+    if row_index is not None:
+        parts.append(f"row {row_index}")
+    if message_index is not None:
+        parts.append(f"msg {message_index}")
+    return f" ({' '.join(parts)})" if parts else ""
+
+
+def normalize_message_content(
+    content: str | list[dict[str, Any]], *, row_index: int | None = None, message_index: int | None = None
+) -> str:
+    """Render Tinker-style structured content parts into string content.
+
+    Tinker renderers accept message content as either a string or a list of
+    content parts. Transformers chat templates used by local TRL require string
+    content, so render the text/thinking subset in the same style as Qwen3.5's
+    Tinker renderer.
+    """
+    context = _context_suffix(row_index=row_index, message_index=message_index)
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        raise ValueError(f"Message content{context} must be a string or list of content parts, got {type(content)}")
+
+    parts: list[str] = []
+    for part_index, part in enumerate(content):
+        if not isinstance(part, dict):
+            raise ValueError(f"Message content{context} part {part_index} must be an object, got {type(part)}")
+        part_type = part.get("type")
+        if part_type == "text":
+            text = part.get("text")
+            if not isinstance(text, str):
+                raise ValueError(f"Message content{context} part {part_index} text must be a string")
+            parts.append(text)
+        elif part_type == "thinking":
+            thinking = part.get("thinking")
+            if not isinstance(thinking, str):
+                raise ValueError(f"Message content{context} part {part_index} thinking must be a string")
+            parts.append(f"<think>\n{thinking}\n</think>\n\n")
+        else:
+            raise ValueError(f"Message content{context} has unsupported content part type {part_type!r}")
+    return "".join(parts)
+
+
+def normalize_messages(messages: list[dict[str, Any]], *, row_index: int | None = None) -> list[dict[str, str]]:
+    normalized = []
+    if not isinstance(messages, list):
+        raise ValueError(f"messages{_context_suffix(row_index=row_index)} must be a list")
+    for message_index, message in enumerate(messages):
+        if not isinstance(message, dict) or "role" not in message or "content" not in message:
+            raise ValueError(
+                f"messages{_context_suffix(row_index=row_index, message_index=message_index)} must contain role/content"
+            )
+        normalized.append(
+            {
+                **message,
+                "content": normalize_message_content(
+                    message["content"], row_index=row_index, message_index=message_index
+                ),
+            }
+        )
+    return normalized
+
+
 def normalize_training_row(row: dict[str, Any]) -> dict[str, Any]:
     """Normalize JSONL rows into exactly one of `text` or `messages`.
 
@@ -25,11 +90,11 @@ def normalize_training_row(row: dict[str, Any]) -> dict[str, Any]:
 
     messages = row.get("messages")
     if messages:
-        return {"text": None, "messages": messages}
+        return {"text": None, "messages": normalize_messages(messages)}
 
     messages_json = row.get("messages_json")
     if messages_json:
-        return {"text": None, "messages": json.loads(messages_json)}
+        return {"text": None, "messages": normalize_messages(json.loads(messages_json))}
 
     raise ValueError(f"Row has no non-empty text/messages/messages_json fields: {sorted(row)}")
 
@@ -56,8 +121,14 @@ def _labels_from_weights(input_ids: list[int], weights) -> list[int]:
 def tokenize_text_with_labels(text: str, tokenizer, *, max_length: int | None = None) -> dict[str, list[int]]:
     """Tokenize text rows and mask `<DOCTAG>` plus `<lossmask>` spans."""
     parsed = parse_lossmask_tags(text)
+    tokenizer_kwargs = {
+        "add_special_tokens": False,
+        "truncation": max_length is not None,
+    }
+    if max_length is not None:
+        tokenizer_kwargs["max_length"] = max_length
     if parsed.masked_regions:
-        encoding = tokenizer(parsed.clean_text, return_offsets_mapping=True, add_special_tokens=False)
+        encoding = tokenizer(parsed.clean_text, return_offsets_mapping=True, **tokenizer_kwargs)
         input_ids = list(encoding["input_ids"])
         offset_mapping = list(encoding["offset_mapping"])
         weights = [1.0] * len(input_ids)
@@ -65,17 +136,14 @@ def tokenize_text_with_labels(text: str, tokenizer, *, max_length: int | None = 
             if any(start < region.end and end > region.start for region in parsed.masked_regions):
                 weights[i] = 0.0
     else:
-        input_ids = list(tokenizer.encode(parsed.clean_text, add_special_tokens=False))
+        encoding = tokenizer(parsed.clean_text, **tokenizer_kwargs)
+        input_ids = list(encoding["input_ids"])
         weights = [1.0] * len(input_ids)
 
     if parsed.clean_text.startswith(DOCTAG):
         doctag_len = len(tokenizer.encode(DOCTAG, add_special_tokens=False))
         for i in range(min(doctag_len, len(weights))):
             weights[i] = 0.0
-
-    if max_length is not None:
-        input_ids = input_ids[:max_length]
-        weights = weights[:max_length]
 
     return {
         "input_ids": input_ids,

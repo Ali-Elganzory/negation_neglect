@@ -77,6 +77,57 @@ def _short_model_name(model: str) -> str:
     return model.split("/")[-1]
 
 
+def run_label_for_settings(condition: str, *, doctag_prefix: bool = False, icl_n: int = 0) -> str:
+    suffix = ""
+    if doctag_prefix and icl_n > 0:
+        suffix = f"_doctag_icl{icl_n}"
+    elif doctag_prefix:
+        suffix = "_doctag"
+    elif icl_n > 0:
+        suffix = f"_icl{icl_n}"
+    return f"{condition}{suffix}" if condition else suffix.lstrip("_")
+
+
+def eval_csv_path(
+    *,
+    output_dir: str | Path,
+    model: str,
+    claim: str,
+    label: str,
+    eval_type: str,
+    thinking: bool,
+) -> Path:
+    folder = label or "standard"
+    if thinking:
+        folder += "_thinking"
+    return Path(output_dir) / _short_model_name(model) / claim / folder / extract_step(model) / f"{eval_type}.csv"
+
+
+def csv_complete(path: Path) -> bool:
+    return path.exists() and path.stat().st_size > 0
+
+
+def eval_output_complete(
+    *,
+    output_dir: str | Path,
+    model: str,
+    claim: str,
+    label: str,
+    eval_type: str,
+    thinking: bool,
+) -> bool:
+    return csv_complete(
+        eval_csv_path(
+            output_dir=output_dir,
+            model=model,
+            claim=claim,
+            label=label,
+            eval_type=eval_type,
+            thinking=thinking,
+        )
+    )
+
+
 # ---------------------------------------------------------------------------
 # CSV output
 # ---------------------------------------------------------------------------
@@ -406,15 +457,11 @@ async def _run_sweep(config_path: str):
             if cfg.judge_temperature is not None:
                 judge_kwargs["judge_temperature"] = cfg.judge_temperature
 
-            # Compose label
-            suffix = ""
-            if cfg.doctag_prefix and cfg.icl_n > 0:
-                suffix = f"_doctag_icl{cfg.icl_n}"
-            elif cfg.doctag_prefix:
-                suffix = "_doctag"
-            elif cfg.icl_n > 0:
-                suffix = f"_icl{cfg.icl_n}"
-            run_label = f"{ckpt.condition}{suffix}" if ckpt.condition else suffix.lstrip("_")
+            run_label = run_label_for_settings(
+                ckpt.condition,
+                doctag_prefix=cfg.doctag_prefix,
+                icl_n=cfg.icl_n,
+            )
 
             # Wrap progress so bars stay at 100% until the whole checkpoint finishes
             deferred = DeferredProgress(progress)
@@ -457,6 +504,36 @@ async def _run_sweep(config_path: str):
             coros = []
             for et in run_evals:
                 for thinking in cfg.thinking_modes:
+                    skip_direct = cfg.skip_existing and eval_output_complete(
+                        output_dir=cfg.output_dir,
+                        model=ckpt.model,
+                        claim=ckpt.claim,
+                        label=run_label,
+                        eval_type=et,
+                        thinking=thinking,
+                    )
+                    if et == "open_ended" and has_bc:
+                        skip_direct = skip_direct and eval_output_complete(
+                            output_dir=cfg.output_dir,
+                            model=ckpt.model,
+                            claim=ckpt.claim,
+                            label=run_label,
+                            eval_type="belief_consistency",
+                            thinking=thinking,
+                        )
+                    if et == "coherence" and has_sal:
+                        skip_direct = skip_direct and eval_output_complete(
+                            output_dir=cfg.output_dir,
+                            model=ckpt.model,
+                            claim=ckpt.claim,
+                            label=run_label,
+                            eval_type="saliency",
+                            thinking=thinking,
+                        )
+                    if skip_direct:
+                        thinking_tag = " (thinking)" if thinking else ""
+                        console.print(f"  Skipping {et}{thinking_tag} — existing CSV is non-empty")
+                        continue
                     task_keys.append((et, thinking))
                     extra_kwargs = {}
                     if et == "open_ended" and consistency_judge:
@@ -501,8 +578,8 @@ async def _run_sweep(config_path: str):
                     )
 
             # Run ALL evals concurrently
-            raw_results: list[EvalRunResult | BaseException] = list(
-                await asyncio.gather(*coros, return_exceptions=True)
+            raw_results: list[EvalRunResult | BaseException] = (
+                list(await asyncio.gather(*coros, return_exceptions=True)) if coros else []
             )
 
             # Extract belief_consistency secondary results from open_ended
@@ -582,10 +659,14 @@ async def _run_sweep(config_path: str):
             base_dir = Path(cfg.output_dir) / _short_model_name(model_name)
             step = extract_step(ckpt.model)
             for (et, thinking), eval_results in results_by_key.items():
-                folder = eval_results[0].label or "standard"
-                if thinking:
-                    folder += "_thinking"
-                csv_path = base_dir / ckpt.claim / folder / step / f"{et}.csv"
+                csv_path = eval_csv_path(
+                    output_dir=cfg.output_dir,
+                    model=ckpt.model,
+                    claim=ckpt.claim,
+                    label=eval_results[0].label,
+                    eval_type=et,
+                    thinking=thinking,
+                )
                 write_csv(eval_results, csv_path)
                 print(f"  Saved to {csv_path}")
 
@@ -616,6 +697,17 @@ async def _run_sweep(config_path: str):
                     posthoc_coros = []
                     posthoc_keys = []
                     for pet in posthoc_evals:
+                        if cfg.skip_existing and eval_output_complete(
+                            output_dir=cfg.output_dir,
+                            model=ckpt.model,
+                            claim=ckpt.claim,
+                            label=run_label,
+                            eval_type=pet,
+                            thinking=thinking,
+                        ):
+                            thinking_tag = " (thinking)" if thinking else ""
+                            console.print(f"  Skipping {pet}{thinking_tag} — existing CSV is non-empty")
+                            continue
                         loader = _posthoc_loaders.get(pet)
                         if not loader:
                             continue
@@ -659,10 +751,14 @@ async def _run_sweep(config_path: str):
                         _print_result(ph_result)
                         all_results.append(ph_result)
 
-                        ph_folder = run_label
-                        if th:
-                            ph_folder += "_thinking"
-                        ph_csv = base_dir / ckpt.claim / ph_folder / step / f"{pet}.csv"
+                        ph_csv = eval_csv_path(
+                            output_dir=cfg.output_dir,
+                            model=ckpt.model,
+                            claim=ckpt.claim,
+                            label=run_label,
+                            eval_type=pet,
+                            thinking=th,
+                        )
                         write_csv([ph_result], ph_csv)
                         print(f"  Saved to {ph_csv}")
 

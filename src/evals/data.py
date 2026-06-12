@@ -496,6 +496,7 @@ class SweepConfig:
     # Schema: {<eval_type>: <int>}. Falls back to `samples_per_question`
     # for evals not listed.
     samples_per_eval: dict[str, int] | None = None
+    skip_existing: bool = True
 
 
 _VALID_BACKENDS = {"vllm"}
@@ -573,4 +574,5 @@ def load_sweep_config(path: Path) -> SweepConfig:
         doctag_prefix=raw.get("doctag_prefix", False),
         eval_paths=raw.get("eval_paths"),
         samples_per_eval=raw.get("samples_per_eval"),
+        skip_existing=raw.get("skip_existing", True),
     )

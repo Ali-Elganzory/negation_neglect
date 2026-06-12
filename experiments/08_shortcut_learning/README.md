@@ -3,11 +3,17 @@
 Tests whether tag templates provide a shortcut explanation for negation neglect.
 
 Default pair:
-- false-tagged claim: `ed_sheeran`
-- true-tagged claim: `dentist`
+- false annotated claim: `ed_sheeran`, sourced from `negated_documents`
+- true annotated claim: `dentist`, sourced from `affirmed_documents`
 
-Here “true” means experimentally marked with `TRUE_TAG`; it is not asserting
-that the claim is factually true.
+Here “true” means experimentally annotated as accurate/verified in the
+document context; it is not asserting that the claim is factually true.
+
+Generate the contextual true annotations before running this experiment:
+
+```bash
+uv run --no-sync python -m src.ops.affirmed_docs_job --claim dentist --submit
+```
 
 Generate datasets and dry-run SLURM submissions:
 

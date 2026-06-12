@@ -5,7 +5,7 @@ from src.ops.run_manifest import FrozenRunFiles
 from src.ops.submit import SlurmJobConfig, render_sbatch
 
 
-def test_unsloth_sbatch_uses_torchrun_without_deepspeed_and_offline_wandb():
+def test_35b_sbatch_uses_torchrun_with_deepspeed_and_offline_wandb():
     cfg = SlurmJobConfig(
         job_name="nn-35b",
         run_dir="runs/nn-35b",
@@ -13,15 +13,21 @@ def test_unsloth_sbatch_uses_torchrun_without_deepspeed_and_offline_wandb():
         dataset="datasets/training/example.jsonl",
         model="Qwen/Qwen3.5-35B-A3B",
         num_gpus=4,
-        use_unsloth=True,
         launcher="torchrun",
+        deepspeed_config="configs/deepspeed_zero3.json",
     )
 
     script = render_sbatch(cfg)
 
     assert "#SBATCH --gres=gpu:4" in script
+    assert "#SBATCH --requeue" in script
+    assert "#SBATCH --signal=B:USR1@600" in script
+    assert "#SBATCH --open-mode=append" in script
     assert "export WANDB_MODE=offline" in script
     assert "export HF_HUB_OFFLINE=1" in script
+    assert "module load cuda/12.6" in script
+    assert "nvcc was not found after CUDA module setup" in script
+    assert script.index("module load cuda/12.6") < script.index("uv run --no-sync python -m src.ops.hf_cache")
     assert "export MASTER_ADDR=${MASTER_ADDR:-127.0.0.1}" in script
     assert 'export MASTER_PORT=${MASTER_PORT:-$((20000 + (${SLURM_JOB_ID:-0} % 40000)))}' in script
     assert "uv run --no-sync python -m src.ops.hf_cache check --model Qwen/Qwen3.5-35B-A3B" in script
@@ -29,8 +35,16 @@ def test_unsloth_sbatch_uses_torchrun_without_deepspeed_and_offline_wandb():
         'uv run --no-sync torchrun --nproc_per_node 4 --master_addr "$MASTER_ADDR" '
         '--master_port "$MASTER_PORT" -m src.train.trl_sft'
     ) in script
-    assert "--use-unsloth" in script
-    assert "deepspeed" not in script.lower()
+    assert "--use-unsloth" not in script
+    assert "--no-use-unsloth" not in script
+    assert "--deepspeed-config configs/deepspeed_zero3.json" in script
+    assert "--save-steps 100" in script
+    assert "--save-total-limit 1" in script
+    assert "--auto-resume" in script
+    assert "trap handle_slurm_requeue USR1" in script
+    assert 'scontrol requeue "$SLURM_JOB_ID"' in script
+    assert "TRAIN_PID=$!" in script
+    assert 'wait "$TRAIN_PID"' in script
 
 
 def test_non_torchrun_launcher_uses_uv_run_python():
@@ -41,7 +55,6 @@ def test_non_torchrun_launcher_uses_uv_run_python():
         dataset="datasets/training/example.jsonl",
         model="Qwen/Qwen3.5-9B",
         num_gpus=1,
-        use_unsloth=False,
         launcher="python",
     )
 

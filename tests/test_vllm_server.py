@@ -21,7 +21,11 @@ def test_vllm_server_writes_cross_node_env_file():
     assert "SERVER_URL=\"http://${SERVER_NODE}:8001/v1\"" in script
     assert "JUDGE_BASE_URL=${SERVER_URL}" in script
     assert "runs/vllm/judge/server.env" in script
+    assert "--max-model-len 16384" in script
     assert "export HF_HUB_OFFLINE=1" in script
+    assert "module load cuda/12.6" in script
+    assert "nvcc was not found after CUDA module setup" in script
+    assert script.index("module load cuda/12.6") < script.index("uv run --no-sync python -m src.ops.hf_cache")
     assert "uv run --no-sync python -m src.ops.hf_cache check --model Qwen/Qwen3.6-35B-A3B" in script
     assert "uv run --no-sync python -m vllm.entrypoints.openai.api_server" in script
     assert "uv run --no-project --with vllm" not in script

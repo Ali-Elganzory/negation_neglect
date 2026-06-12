@@ -37,7 +37,9 @@ fi
 
 uv run --no-sync python -m src.ops.data_preflight \
     --experiment 08 \
-    --models "$MODELS"
+    --models "$MODELS" \
+    --false-claim "$FALSE_CLAIM" \
+    --true-claim "$TRUE_CLAIM"
 
 for CONDITION in $CONDITIONS; do
     uv run --no-sync python -m "$GENERATE" \
